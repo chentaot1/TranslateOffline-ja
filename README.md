@@ -3,7 +3,7 @@
 # ⚡ TranslateOffline-ja
 
 **100% Offline, Zero-Network Japanese Manga & Screen Translator for Android.**  
-Real-time speech bubble detection, autoregressive Japanese OCR, and neural translation running 100% on-device in ~300ms.
+Real-time speech bubble detection, ultra-fast single-pass Japanese OCR (`36.7 ms` / crop on CPU), and on-device neural translation — with zero internet permissions.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%2012%2B%20(API%2031%2B)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
@@ -17,19 +17,105 @@ Real-time speech bubble detection, autoregressive Japanese OCR, and neural trans
 
 ## 🌟 Why TranslateOffline-ja?
 
-Most translation tools for Android rely on cloud APIs, require \$10–\$20/month subscriptions, send your personal screen captures to remote servers, or take 12–18 seconds per page with thermal-throttling local LLMs.
+Most translation tools for Android rely on cloud servers (requiring \$5–\$15/month subscriptions or API keys), send your private screen captures over the wire, fail completely on flights and subways, or bottleneck on multi-step OCR and 12–18 second local LLMs.
 
-**TranslateOffline-ja** runs entirely on your phone's CPU with bundled, quantized ONNX models:
+**TranslateOffline-ja** runs entirely on your phone's CPU with bundled ONNX models:
 
 * **🔒 Zero Network Permissions (`INTERNET = 0`):** The app manifest does not request internet access. It is physically impossible for the app to send data anywhere. Works completely offline on flights, subways, or off-grid.
-* **⚡ Blazing Fast Latency (~300ms):** Powered by the **Fumeto 350M int8** encoder-decoder translation engine running locally on ARM NEON CPU cores. No 15-second LLM streaming pauses.
+* **⚡ Ultra-Fast Single-Pass Manga OCR (`36.7 ms` median / crop on CPU):** Ships dual Japanese OCR engines with an instant toggle — a 29.9 MB non-autoregressive model (`NAR`) that decodes all 65 character slots in one forward pass (`36.7 ms` at 160 patches, `102.7 ms` at max 324 patches on PC CPU ONNX) alongside an autoregressive (`AR`) engine (`96.01%+` EM on `JMangaBench_Read`) for stylized text and handwriting.
 * **📖 Built for Raw Manga & Screens:**
-  * **Vertical & Horizontal Japanese OCR:** Autoregressive MangaOCR handles vertical text, furigana, and stylized comic lettering, alongside fast non-autoregressive mode (`NAR`).
-  * **Full Dialogue & Commentary Coverage:** Captures dialogues, margin notes, vertical commentary, and tsukkomi down to $12 \times 12\text{ px}$.
-  * **Sound Effect (SFX) Translation:** Built-in SFX classifier renders translated sound effects with translucent typography over artwork.
+  * **Vertical & Horizontal Japanese OCR:** Handles vertical comic text, furigana, handwritten margin notes, and stylized lettering.
+  * **Full Dialogue & Commentary Coverage:** Combines YOLO26 speech-balloon detection with PP-OCRv6 DBNet scene detection for unenclosed captions and side notes.
+  * **Sound Effect (SFX) Filtering:** Built-in SFX classifier identifies sound effects and translates matched entries with translucent typography over artwork.
   * **Recursive Gutter Reading Order:** Decomposes manga panels right-to-left and top-to-bottom directly from drawn page gutters.
-* **🖤 AMOLED Pitch-Black Overlays:** Pure `#000000` text backgrounds shut off OLED subpixels on modern AMOLED displays for maximum contrast and zero reading glare.
+  * **Bundled Offline Translation:** Translates extracted dialogue completely offline via the quantized **Fumeto 350M int8** encoder-decoder (`ModernBERT-ja` encoder + 4-layer decoder).
+* **🖤 Contrast-Matched & AMOLED-Ready Overlays:** Samples bubble interiors (`PageColors`) with WCAG relative luminance contrast switching and clean typography.
 * **📱 Works Over Any Screen:** Floating overlay UI works over manga readers, web browsers, visual novels, e-readers, or image viewers (Chrome, Mihon, Tachiyomi, Shonen Jump, Kindle, etc.).
+
+---
+
+## 🎯 Product Strategy & Core Problem
+
+> 📖 **Deep-Dive Available:** Read the [**Product Case Study & Technical Evaluations**](docs/PRODUCT_CASE_STUDY.md) for user personas, hardware trade-offs, layout detector evals, and the v2.0 roadmap.
+
+### The Problem: Why Existing Mobile Manga Translators Break Flow
+Reading untranslated Japanese manga on a phone exposes a gap between three competing constraints:
+
+1. **Cloud APIs & Commercial Translators:** While raw LLM tokens are inexpensive, uploading full screen framebuffers over cellular adds network latency, fails on flights and subways, leaks sensitive on-screen notifications/tabs to external servers, and pushes either \$5–\$15/month commercial subscriptions or high-friction API-key setups.
+2. **Legacy Autoregressive OCR Loops:** Standard ViT-BERT manga OCR models decode one character at a time on CPU (~242–471 ms/page even on desktop RTX 2080 Ti GPU per `JMangaBench_Read`, and much slower sequentially across 8–10 bubbles on mobile CPU).
+3. **Our OCR-First Solution:** Replaces token-by-token OCR bottlenecks for live reading with a **single-pass non-autoregressive OCR (`NAR`)** paired with **YOLO26 (`284 ms`) + DBNet (`179 ms`)** detection, while keeping high-accuracy **autoregressive (`AR`) OCR** one tap away on the floating overlay. Translation runs completely locally via **Fumeto 350M int8** *(end-to-end on-device translation benchmarks will be added after S24 Ultra profiling)*.
+
+### Target Users & Personas
+* **Primary: "The Manga Power Reader"** — Reads raw manga across Mihon, Shonen Jump+, and web viewers during daily subway/flight commutes. Values fast recognition, accurate right-to-left panel ordering, and zero internet dependency.
+* **Secondary: "The Privacy Advocate"** — Refuses screen-capture tools that hold `INTERNET` permissions or transmit display buffers externally.
+
+---
+
+## 📊 Evaluations & Measured Benchmarks
+
+All latency measurements below were run directly on CPU with ONNX Runtime using the exact bundled `.onnx` weights in this release; end-to-end S24 Ultra translation timings are omitted until measured directly on-device via the upstream Yomu protocol ([Discussion #423](https://github.com/artsaraiva/yomu/issues/423)).
+
+### 1. OCR & Vision Pipeline Latency (PC CPU, ONNX Runtime)
+
+| Pipeline Stage | Bundled Model | Weight Size | Configuration | Median Latency | Min Latency |
+| :--- | :--- | ---:| :--- | ---:| ---: |
+| **Bubble & Panel Detection** | YOLO26-nano (`manga_panel_detector.onnx`) | 10.1 MB | `1024×1024`, 8 threads | **284.0 ms** | 251.0 ms |
+| **Caption & Scene Detection** | DBNet (`text_detection.onnx`) | 9.4 MB | `704×960`, 2 threads | **178.6 ms** | 162.5 ms |
+| **Fast OCR (Single-Pass)** | `manga_ocr_nar.onnx` (`NAR`, typical crop) | 29.9 MB | 160 patches, 4 threads | **36.7 ms** | 33.2 ms |
+| **Fast OCR (Single-Pass)** | `manga_ocr_nar.onnx` (`NAR`, max crop) | 29.9 MB | 324 patches, 4 threads | **102.7 ms** | 76.4 ms |
+| **High-Accuracy OCR** | `manga_ocr_ar` (`AR`, encoder + 12 steps) | 519.3 MB | 324 patches, 4 threads | **510.5 ms** | 491.2 ms |
+
+*Why NAR OCR is so fast:* Instead of running an autoregressive Transformer step for every kanji/kana character, `NarOcrEngine` decodes all 65 output token slots in a single parallel pass — **~5× faster at max 324-patch budget** (`102.7 ms` vs `510.5 ms`) and **`36.7 ms` median on typical 160-patch crops** on PC CPU, at `29.9 MB` instead of `519.3 MB`.
+
+### 2. OCR Accuracy & Desktop Baseline (`JMangaBench_Read v1.3`, 7,789 boxes)
+Upstream evaluation metrics reported by the model authors (`muscgab`):
+
+| Model | Role in App | Params | Exact Match (EM ↑) | CER % (↓) | Non-Printed EM ↑ | Benchmark Source |
+| :--- | :--- | ---:| ---:| ---:| ---: | :--- |
+| **`AR` (`manga-ocr-ar-experimental`)** | Default accuracy mode | 131M | **96.01–96.23%** | **0.73–0.78%** | **92.10–92.63%** | `JMangaBench_Read v1.3` |
+| **`NAR` (`manga-ocr-nar-small`)** | One-tap fast mode | 54M | **91.09%** | **1.73%** | **80.81%** | `JMangaBench_Read v1.3` |
+| Reference: Original `mangaOCR` | Prior baseline | 111M | 78.25% | 4.84% | 48.17% | `JMangaBench_Read v1.3` |
+
+*Speed context from upstream (`JMangaBench_Read`):* On an RTX 2080 Ti (fp16), `manga-ocr-nar-small` runs at **9.1 ms/crop** (**35.5 ms page p50**, vs **242 ms** for original `mangaOCR`); on Xeon Gold 6148 CPU (ONNX fp32, 8 threads), **75.4 ms/crop p50**.
+
+### 3. Layout Detector Trade-Off Evaluation: YOLO26 vs. Koharu (`RF-DETR Seg 2XL`)
+We exported and quantized [`mayocream/koharu-layout-highres`](https://huggingface.co/mayocream/koharu-layout-highres) (46.6M params, 185.5 MB FP32) to test whether a transformer layout detector could replace YOLO26 directly (PC CPU, ONNX Runtime, 8 threads):
+
+| Layout Detector | Size | Median CPU Latency | Observed Behaviour on 3 *Pepper&Carrot* Pages |
+| :--- | ---:| ---:| :--- |
+| **YOLO26 `1024` FP32 (Shipped)** | **10.1 MB** | **284 ms** | Fast, compact; missed some bottom panels on `E03P01` and merged 1 adjacent pair on `E03P02`. |
+| Koharu `384` INT8 (boxes-only, `K=100`) | 40.0 MB | 1,212 ms (**4.3× slower**) | Cleaner panel boundaries & split adjacent balloons using `text` (`0`) + `panel` (`3`), but adds +30 MB & 4× latency. |
+| Koharu `480` / `576` INT8 | 40.9 / 42.0 MB | 1,824 / 2,610 ms | Higher latency without enough incremental gain at preview scale. |
+| Koharu `1920` Native FP32 | 185.5 MB | >5 min (aborted) | 25,600 DINOv2 tokens; unviable for live mobile reading on CPU. |
+
+---
+
+## 💡 Key Architectural Decisions
+
+### 1. Dual-Engine OCR (`NAR` + `AR`) Instead of Single Heavy OCR
+* **Trade-Off:** Standard autoregressive OCR scales poorly per character on mobile CPUs, whereas pure lightweight OCR struggles on handwritten/stylized text.
+* **Decision:** Bundle both `NarOcrEngine` (`36.7 ms` at 160 patches, single-pass parallel decoding) for instant reading and `ArOcrEngine` (`96%+` EM) behind a single **AR / NAR** button on the floating overlay.
+
+### 2. ARM NEON CPU Execution vs. Mobile GPU (`Adreno 750`)
+* **Trade-Off:** For models $\le 3\text{B}$ parameters on mobile Snapdragon GPUs, per-layer Vulkan/OpenCL kernel dispatch latency and driver memory stalls degrade speed and cause thermal throttling.
+* **Decision:** Execute all ONNX graphs synchronously on ARM NEON CPU cores.
+
+### 3. Untrusted Touch Security Compliance (`alpha = 0.78f`)
+* **Trade-Off:** Android 12+ (API 31+) blocks touches passed through untrusted `TYPE_APPLICATION_OVERLAY` windows whose opacity reaches `0.80f`.
+* **Decision:** [`ReadingOverlay.kt`](offline/src/main/java/io/github/ilovephos/translate/ReadingOverlay.kt#L149) fixes overlay window opacity at `alpha = 0.78f`, preserving touch-through scrolling inside any manga app.
+
+### 4. Keeping YOLO26 Default Over Trimmed Koharu for v1.0.0
+* **Decision:** Ship YOLO26 (`10.1 MB`, `284 ms` on PC CPU) for v1.0.0 speed, and defer Koharu either to an optional high-precision toggle or offline student distillation in v2.0.0.
+
+---
+
+## 🗺️ Product Roadmap & Prioritization (v1.0.0 → v2.0.0)
+
+* **[Shipped in v1.0.0] Air-Gapped Overlay Core:** `INTERNET = 0`, dual `NAR`/`AR` MangaOCR, YOLO26 + DBNet detection, SFX filter, Fumeto 350M int8 translation, contrast-matched overlay.
+* **[Planned for v2.0.0] End-to-End S24 Ultra Benchmark:** Complete on-device stage timing & PSS run using upstream Yomu's protocol ([Discussion #423](https://github.com/artsaraiva/yomu/issues/423)) once translation benchmarks are captured.
+* **[Planned for v2.0.0] In-App WebView Mode & Comic Lettering:** Dedicated browser with DOM-anchored opaque translation patches (removing the `0.78f` overlay opacity limit on webcomics) and comic fonts.
+* **[Exploration] Koharu Layout Distillation:** Distill Koharu RF-DETR's cleaner panel/borderless-text predictions into a compact YOLO student without sacrificing detector latency.
+* **[Planned for v2.0.0] Flavor Split:** Keep an air-gapped `ZeroNet` build separate from any `Browser` build so `INTERNET = 0` remains verifiable for privacy-first users.
 
 ---
 
@@ -71,7 +157,7 @@ Most translation tools for Android rely on cloud APIs, require \$10–\$20/month
        Fumeto 350M int8     ───►  ModernBERT-ja 25L Encoder + 4L Decoder
                 │
                 ▼
-       AMOLED Typesetter    ───►  In-Place Typography & Subpixel Black Fill
+      Contrast Typesetter   ───►  Page Color Sampling & High-Contrast Fill
 ```
 
 ---
