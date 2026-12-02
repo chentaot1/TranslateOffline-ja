@@ -61,6 +61,7 @@ All latency measurements below were run directly on CPU with ONNX Runtime using 
 | :--- | :--- | ---:| :--- | ---:| ---: |
 | **Bubble & Panel Detection** | YOLO26-nano (`manga_panel_detector.onnx`) | 10.1 MB | `1024×1024`, 8 threads | **284.0 ms** | 251.0 ms |
 | **Caption & Scene Detection** | DBNet (`text_detection.onnx`) | 9.4 MB | `704×960`, 2 threads | **178.6 ms** | 162.5 ms |
+| **Multimodal SFX Classifier** | `sfx-filter-v0.3.onnx` | 16.7 MB | `224×224` + 21 feats, 2 threads | **10.6 ms** | 10.0 ms |
 | **Fast OCR (Single-Pass)** | `manga_ocr_nar.onnx` (`NAR`, typical crop) | 29.9 MB | 160 patches, 4 threads | **36.7 ms** | 33.2 ms |
 | **Fast OCR (Single-Pass)** | `manga_ocr_nar.onnx` (`NAR`, max crop) | 29.9 MB | 324 patches, 4 threads | **102.7 ms** | 76.4 ms |
 | **High-Accuracy OCR** | `manga_ocr_ar` (`AR`, encoder + 12 steps) | 519.3 MB | 324 patches, 4 threads | **510.5 ms** | 491.2 ms |
@@ -108,7 +109,11 @@ We exported and quantized [`mayocream/koharu-layout-highres`](https://huggingfac
 * **Trade-Off:** Android 12+ (API 31+) blocks touches passed through untrusted `TYPE_APPLICATION_OVERLAY` windows whose opacity reaches `0.80f`.
 * **Decision:** [`ReadingOverlay.kt`](offline/src/main/java/io/github/ilovephos/translate/ReadingOverlay.kt#L149) fixes overlay window opacity at `alpha = 0.78f`, preserving touch-through scrolling inside any manga app.
 
-### 5. Keeping YOLO26 Default Over Trimmed Koharu for v1.0.0
+### 5. Multimodal SFX Filtering (`SfxFilterEngine`) vs. Dictionary-Only / LLM Passthrough
+* **Previous Behavior:** Upstream `TranslationPipeline` had no visual SFX classifier, and `MangaSfxDictionary` only acted as an exact-string lookup shortcut before sending everything else to the LLM. Once DBNet began picking up unenclosed captions and sound effects outside balloons, text-only matching could not distinguish artwork SFX from narrative commentary — either cluttering artwork with opaque MT boxes or wasting translation cycles on untranslatable brush SFX.
+* **Decision:** Added [`SfxFilterEngine`](pipeline/src/main/java/com/yomu/pipeline/sfx/SfxFilterEngine.kt) (`sfx-filter-v0.3.onnx`, `16.7 MB`, **10.6 ms** on CPU) combining a `224×224` padded RGB crop with 21 layout/script features (`SFX_THRESHOLD = 0.8672f`). Confirmed SFX bypass the dialogue MT queue (`dialogueOnlyIds`) — dictionary matches render with transparent backgrounds (`0xE6FFFFFF` ink) over artwork, unlisted SFX drop cleanly, and real unenclosed captions proceed to translation.
+
+### 6. Keeping YOLO26 Default Over Trimmed Koharu for v1.0.0
 * **Decision:** Ship YOLO26 (`10.1 MB`, `284 ms` on PC CPU) for v1.0.0 speed, and defer Koharu either to an optional high-precision toggle or offline student distillation in v2.0.0.
 
 ---

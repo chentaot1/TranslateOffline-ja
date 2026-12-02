@@ -85,6 +85,13 @@ While on-device end-to-end translation benchmarks are still being collected on t
 * **Context:** Starting in Android 12 (`API 31`), `WindowManager` blocks touches passed through `FLAG_NOT_TOUCHABLE` overlays at or above `0.80f` opacity (`MAXIMUM_OBSCURING_OPACITY_FOR_TOUCH`).
 * **Choice:** [`ReadingOverlay.kt`](../offline/src/main/java/io/github/ilovephos/translate/ReadingOverlay.kt#L149) sets window `alpha = 0.78f` and adapts fill/text contrast locally via [`PageColors.kt`](../offline/src/main/java/io/github/ilovephos/translate/PageColors.kt) and [`PageColorSampler.kt`](../offline/src/main/java/io/github/ilovephos/translate/PageColorSampler.kt).
 
+### Decision 6: Multimodal SFX Filtering (`SfxFilterEngine`) vs. Dictionary-Only / LLM Passthrough
+* **Previous Behavior:** Upstream [`TranslationPipeline.kt`](../pipeline/src/main/java/com/yomu/pipeline/TranslationPipeline.kt) had no SFX classifier and no DBNet unenclosed pass, while [`MangaSfxDictionary.kt`](../core/src/main/java/com/yomu/core/MangaSfxDictionary.kt) was designed purely as an exact-string shortcut before falling back to the `1.8B` LLM. Once DBNet started extracting unenclosed regions outside speech balloons, text-only matching could not separate stylized sound effects drawn on top of artwork from real narrator captions or side notes — pushing noisy SFX fragments into translation and painting opaque boxes over art.
+* **Choice:** Added [`SfxFilterEngine.kt`](../pipeline/src/main/java/com/yomu/pipeline/sfx/SfxFilterEngine.kt) (`sfx-filter-v0.3.onnx`, `16.7 MB`, **10.6 ms** median on PC CPU) for unenclosed DBNet candidates (`bubble.id >= firstCaption`) in [`ReadingSession.kt`](../offline/src/main/java/io/github/ilovephos/translate/ReadingSession.kt#L153-L249). It fuses two inputs at threshold `SFX_THRESHOLD = 0.8672f`:
+  1. A `224×224` letterboxed RGB crop expanded by `12%` padding (`computePaddedBounds`).
+  2. A 21-feature vector (`computeFeatures`) capturing OCR/detector confidence, aspect ratio, page area fraction, relative glyph size vs. page median, position, 5-way `LayoutKind` one-hot, and script ratios (`katakana_ratio`, `hiragana_ratio`, `kanji_ratio`, `small_tsu`, punctuation/emphasis).
+* **Product Impact:** Regions scoring $\ge 0.8672$ are excluded from Fumeto dialogue translation (`dialogueOnlyIds`): `MangaSfxDictionary` hits render with `Color.TRANSPARENT` background and `0xE6FFFFFF` translucent text directly over artwork, unlisted SFX/halftone noise drop cleanly without garbled MT output, and real captions below threshold still receive full translation.
+
 ---
 
 ## 5. System Evaluations & Measured Benchmarks
@@ -99,6 +106,7 @@ While on-device end-to-end translation benchmarks are still being collected on t
 | **NAR OCR (Max Crop)** | `manga_ocr_nar.onnx` | 29.9 MB | 324 patches, 4 threads | **102.7 ms** | **76.4 ms** |
 | **AR OCR (High Accuracy)** | `manga_ocr_ar_{encoder,decoder}.onnx` | 519.3 MB | 324 patches + 12 steps, 4 threads | **510.5 ms** | **491.2 ms** |
 | **DBNet Text Finder** | `text_detection.onnx` | 9.4 MB | `704×960`, 2 threads | **178.6 ms** | **162.5 ms** |
+| **Multimodal SFX Classifier** | `sfx-filter-v0.3.onnx` | 16.7 MB | `224×224` + 21 feats, 2 threads | **10.6 ms** | **10.0 ms** |
 | **YOLO26 Bubble & Panel** | `manga_panel_detector.onnx` | 10.1 MB | `1024×1024`, 8 threads | **284.0 ms** | **251.0 ms** |
 
 ### 5.2 Upstream OCR Benchmarks (`JMangaBench_Read v1.3` & `JMangaBench_Hard v1.0`)
