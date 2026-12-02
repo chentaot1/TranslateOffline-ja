@@ -92,19 +92,23 @@ We exported and quantized [`mayocream/koharu-layout-highres`](https://huggingfac
 
 ## 💡 Key Architectural Decisions
 
-### 1. Dual-Engine OCR (`NAR` + `AR`) Instead of Single Heavy OCR
+### 1. Pivoting from Mobile `llama.cpp` LLMs to Fumeto 350M (`int8` ONNX)
+* **Starting Point & Bottleneck:** Early builds inherited upstream Yomu's `llama.cpp` generative LLM stack (`Qwen2.5 1.5B` at ~15 s/page on S23; `Hy-MT2-1.8B` at ~12–18 s/page for ~120 tokens across 8–10 bubbles on mobile CPU due to streaming ~1.13 GB/token from LPDDR5X RAM). Trying mobile Vulkan/OpenCL GPU acceleration made small ($\le 3\text{B}$) models slower and thermally throttled due to per-layer kernel dispatch latency and driver stalls, while progressive bubble streaming caused UI layout/redraw clashes and was reverted.
+* **Decision:** Removed the C++/`llama.cpp` translation stack and moved to **Fumeto 350M int8** — a specialized `ModernBERT-ja` 25-layer encoder + 4-layer 16k-vocab decoder running in pure Kotlin + ONNX Runtime with an engine-scoped reusable KV `ByteBuffer` pool (`reusableKvBuffers` in `EncDecEngine.kt`) to eliminate inner-loop allocations.
+
+### 2. Dual-Engine OCR (`NAR` + `AR`) Instead of Single Heavy OCR
 * **Trade-Off:** Standard autoregressive OCR scales poorly per character on mobile CPUs, whereas pure lightweight OCR struggles on handwritten/stylized text.
 * **Decision:** Bundle both `NarOcrEngine` (`36.7 ms` at 160 patches, single-pass parallel decoding) for instant reading and `ArOcrEngine` (`96%+` EM) behind a single **AR / NAR** button on the floating overlay.
 
-### 2. ARM NEON CPU Execution vs. Mobile GPU (`Adreno 750`)
+### 3. ARM NEON CPU Execution vs. Mobile GPU (`Adreno 750`)
 * **Trade-Off:** For models $\le 3\text{B}$ parameters on mobile Snapdragon GPUs, per-layer Vulkan/OpenCL kernel dispatch latency and driver memory stalls degrade speed and cause thermal throttling.
 * **Decision:** Execute all ONNX graphs synchronously on ARM NEON CPU cores.
 
-### 3. Untrusted Touch Security Compliance (`alpha = 0.78f`)
+### 4. Untrusted Touch Security Compliance (`alpha = 0.78f`)
 * **Trade-Off:** Android 12+ (API 31+) blocks touches passed through untrusted `TYPE_APPLICATION_OVERLAY` windows whose opacity reaches `0.80f`.
 * **Decision:** [`ReadingOverlay.kt`](offline/src/main/java/io/github/ilovephos/translate/ReadingOverlay.kt#L149) fixes overlay window opacity at `alpha = 0.78f`, preserving touch-through scrolling inside any manga app.
 
-### 4. Keeping YOLO26 Default Over Trimmed Koharu for v1.0.0
+### 5. Keeping YOLO26 Default Over Trimmed Koharu for v1.0.0
 * **Decision:** Ship YOLO26 (`10.1 MB`, `284 ms` on PC CPU) for v1.0.0 speed, and defer Koharu either to an optional high-precision toggle or offline student distillation in v2.0.0.
 
 ---

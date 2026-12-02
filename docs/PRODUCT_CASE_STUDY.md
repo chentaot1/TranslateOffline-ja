@@ -55,17 +55,25 @@ While on-device end-to-end translation benchmarks are still being collected on t
 
 ## 4. Key Architectural Decisions
 
-### Decision 1: Dual OCR (`NAR` Single-Pass + `AR` Fallback) Over Autoregressive-Only OCR
+### Decision 1: Moving from `llama.cpp` Mobile LLMs (`1.5B–1.8B`) to Fumeto 350M (`int8` ONNX)
+* **Starting Point:** The app began on upstream Yomu's `llama.cpp` LLM translation architecture (`Qwen2.5 1.5B` at ~15 s/page on S23; `Hy-MT2-1.8B` taking ~12–18 s on mobile CPU for a ~120-token, 8–10 bubble manga page).
+* **Why Mobile LLMs Hit a Wall:**
+  - *LPDDR5X Memory Bandwidth:* Autoregressive decoding requires streaming ~1.13 GB of model weights from RAM per generated token.
+  - *GPU Offload Failure:* Attempting Vulkan/OpenCL acceleration on Adreno 750 for $\le 3\text{B}$ models proved slower than ARM NEON CPU due to per-layer kernel dispatch latency and driver memory stalls, while causing severe thermal throttling.
+  - *Streaming UX Clash:* Progressive bubble streaming was tried to mask the 12–18 s wait, but caused overlay layout/redraw clashes and was reverted.
+* **Choice:** Removed the native C++/`llama.cpp`/Jinja LLM stack completely (eliminating NDK/CMake build complexity) and migrated to **Fumeto 350M int8** — a dedicated `ModernBERT-ja` 25-layer encoder + 4-layer 16k-vocab decoder in ONNX Runtime (`encoder.int8.onnx` + `decoder.int8.onnx`). [`EncDecEngine.kt`](../ml/src/main/java/com/yomu/ml/encdec/EncDecEngine.kt) reuses an engine-scoped direct buffer pool (`reusableKvBuffers`) so zero direct `ByteBuffer` allocations occur inside the token loop, while [`EncDecTokenizer.kt`](../ml/src/main/java/com/yomu/ml/encdec/EncDecTokenizer.kt) converts ASCII spaces without stripping native Japanese ideographic whitespace (`\u3000`).
+
+### Decision 2: Dual OCR (`NAR` Single-Pass + `AR` Fallback) Over Autoregressive-Only OCR
 * **Context:** Japanese manga contains both clean printed vertical dialogue and difficult handwritten notes, furigana, and stylized lettering.
 * **Choice:** Ship both [`NarOcrEngine`](../pipeline/src/main/java/com/yomu/pipeline/ocr/NarOcrEngine.kt) (`muscgab/manga-ocr-nar-small`, `29.9 MB`) and [`ArOcrEngine`](../pipeline/src/main/java/com/yomu/pipeline/ocr/ArOcrEngine.kt) (`muscgab/manga-ocr-ar-experimental`, `519.3 MB`), switchable directly on the floating overlay.
 * **Trade-Off:** Bundling both models increases APK size (+29.9 MB for NAR on top of AR), in exchange for **~5×–14× faster OCR per crop on CPU** in fast mode without giving up `96%+` EM accuracy when a page has messy handwriting.
 
-### Decision 2: ARM NEON CPU Execution Over Mobile GPU (`Adreno 750`)
+### Decision 3: ARM NEON CPU Execution Over Mobile GPU (`Adreno 750`)
 * **Context:** Mobile GPUs appear attractive on paper for neural inference.
 * **Finding:** On Snapdragon mobile GPUs, per-layer Vulkan/OpenCL kernel dispatch overhead and driver memory stalls make small/medium transformer models slower than ARM NEON CPU cores while causing heavy thermal throttling.
-* **Choice:** Run ONNX Runtime sessions strictly on CPU threads (`4` threads for OCR encoders/decoders, `2` threads for DBNet and SFX filtering).
+* **Choice:** Run ONNX Runtime sessions strictly on CPU threads (`4` threads for OCR encoders/decoders and Fumeto MT, `2` threads for DBNet and SFX filtering).
 
-### Decision 3: Empirical Layout Detector Evaluation — YOLO26 vs. Koharu (`RF-DETR Seg 2XL`)
+### Decision 4: Empirical Layout Detector Evaluation — YOLO26 vs. Koharu (`RF-DETR Seg 2XL`)
 * **Context:** Evaluated whether [`mayocream/koharu-layout-highres`](https://huggingface.co/mayocream/koharu-layout-highres) (46.6M parameters, Apache-2.0) could directly replace YOLO26 (`10.1 MB`), DBNet, and the SFX filter.
 * **Findings (PC CPU, ONNX Runtime, 8 threads):**
   - *Native `1920×1920` FP32 (`185.5 MB`):* Required 25,600 backbone tokens and did not finish one frame within 5+ minutes on PC CPU. Profiling at `768 px` showed nearly 100% of compute was spent inside the DINOv2 backbone (`aten::addmm` + self-attention).
@@ -73,7 +81,7 @@ While on-device end-to-end translation benchmarks are still being collected on t
   - *Visual Comparison (3 Japanese Pepper&Carrot pages `E03P01`–`E03P03`):* Koharu's `bubble` class missed borderless dialogue (`7/8` on `E03P02`, `3/3` on `E03P03`), whereas mapping its `text` (`0`) + `panel` (`3`) classes produced cleaner panel boundaries and separated adjacent bubbles that YOLO26 merged.
 * **Decision:** Keep **YOLO26** as the default detector in `v1.0.0` to protect latency and binary size (`+30 MB` saved), and earmark **Koharu** either for an opt-in accuracy toggle or offline teacher-student distillation into a compact 2-class YOLO detector in `v2.0.0`.
 
-### Decision 4: Android Untrusted Touch Compliance (`alpha = 0.78f`)
+### Decision 5: Android Untrusted Touch Compliance (`alpha = 0.78f`)
 * **Context:** Starting in Android 12 (`API 31`), `WindowManager` blocks touches passed through `FLAG_NOT_TOUCHABLE` overlays at or above `0.80f` opacity (`MAXIMUM_OBSCURING_OPACITY_FOR_TOUCH`).
 * **Choice:** [`ReadingOverlay.kt`](../offline/src/main/java/io/github/ilovephos/translate/ReadingOverlay.kt#L149) sets window `alpha = 0.78f` and adapts fill/text contrast locally via [`PageColors.kt`](../offline/src/main/java/io/github/ilovephos/translate/PageColors.kt) and [`PageColorSampler.kt`](../offline/src/main/java/io/github/ilovephos/translate/PageColorSampler.kt).
 
