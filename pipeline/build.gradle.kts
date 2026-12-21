@@ -18,7 +18,7 @@ dependencies {
     implementation(project(":ml"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation(project(":core"))
-    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
